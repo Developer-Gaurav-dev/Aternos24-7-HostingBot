@@ -16,6 +16,7 @@ let activeIntervals = [];
 let reconnectTimeoutId = null;
 let connectionTimeoutId = null;
 let isReconnecting = false;
+let isConnecting = false;
 
 let botState = {
   connected: false,
@@ -184,7 +185,6 @@ app.get('/', (req, res) => {
 });
 
 app.get('/tutorial', (req, res) => {
-
   res.send(`
     <!DOCTYPE html>
     <html>
@@ -341,6 +341,10 @@ function createBot() {
     console.log('[Bot] Already reconnecting, skipping...');
     return;
   }
+  if (isConnecting) {
+    console.log('[Bot] Connection attempt already in progress, skipping...');
+    return;
+  }
 
   if (bot) {
     clearAllIntervals();
@@ -350,6 +354,7 @@ function createBot() {
     bot = null;
   }
 
+  isConnecting = true;
   console.log(`[Bot] Connecting to ${config.server.ip}:${config.server.port}`);
 
   try {
@@ -372,13 +377,19 @@ function createBot() {
 
     bot.loadPlugin(pathfinder);
 
-    clearBotTimeouts();
+    if (connectionTimeoutId) {
+      clearTimeout(connectionTimeoutId);
+      connectionTimeoutId = null;
+    }
+
     connectionTimeoutId = setTimeout(() => {
+      connectionTimeoutId = null;
       if (!botState.connected) {
         console.log('[Bot] Connection timeout - no spawn received');
-        try { bot.removeAllListeners(); bot.end(); } catch (e) {  }
+        isConnecting = false;
+        try { bot.removeAllListeners(); bot.end(); } catch (e) { }
         bot = null;
-        scheduleReconnect();
+        scheduleReconnect('connection-timeout');
       }
     }, 150000);
 
@@ -389,10 +400,11 @@ function createBot() {
       spawnHandled = true;
 
       clearBotTimeouts();
+      isConnecting = false;
+      isReconnecting = false;
       botState.connected = true;
       botState.lastActivity = Date.now();
       botState.reconnectAttempts = 0;
-      isReconnecting = false;
 
       console.log(`[Bot] Spawned on server (version: ${bot.version})`);
 
@@ -442,47 +454,58 @@ function createBot() {
       if (config.discord?.events?.disconnect) {
         sendDiscordWebhook(`Kicked: ${kickReason}`, 0xff0000);
       }
-
     });
 
     bot.on('end', (reason) => {
       console.log(`[Bot] Disconnected: ${reason || 'Unknown'}`);
       botState.connected = false;
+      isConnecting = false;
       clearAllIntervals();
       spawnHandled = false;
+
+      if (connectionTimeoutId) {
+        clearTimeout(connectionTimeoutId);
+        connectionTimeoutId = null;
+      }
 
       if (config.discord?.events?.disconnect) {
         sendDiscordWebhook(`Disconnected: ${reason || 'Unknown'}`, 0xf87171);
       }
 
-      scheduleReconnect();
+      scheduleReconnect('end');
     });
 
     bot.on('error', (err) => {
       console.log(`[Bot] Error: ${err.message}`);
       pushError({ type: 'error', message: err.message, time: Date.now() });
-
     });
 
   } catch (err) {
     console.log(`[Bot] Failed to create bot: ${err.message}`);
-    scheduleReconnect();
+    isConnecting = false;
+    scheduleReconnect('create-error');
   }
 }
 
-function scheduleReconnect() {
-  clearBotTimeouts();
-
-  if (isReconnecting) {
-    console.log('[Bot] Reconnect already scheduled, skipping duplicate.');
+function scheduleReconnect(reason = 'disconnect') {
+  if (reconnectTimeoutId) {
     return;
+  }
+  if (isConnecting) {
+    return;
+  }
+
+  if (connectionTimeoutId) {
+    clearTimeout(connectionTimeoutId);
+    connectionTimeoutId = null;
   }
 
   isReconnecting = true;
   botState.reconnectAttempts++;
 
   const delay = getReconnectDelay();
-  console.log(`[Bot] Reconnecting in ${delay / 1000}s (attempt #${botState.reconnectAttempts})`);
+  const retryAt = new Date(Date.now() + delay).toISOString();
+  console.log(`[Bot] Reconnecting in ${(delay / 1000).toFixed(3)}s (attempt #${botState.reconnectAttempts}, eta ${retryAt}, reason: ${reason})`);
 
   reconnectTimeoutId = setTimeout(() => {
     reconnectTimeoutId = null;
@@ -553,7 +576,6 @@ function initializeModules(bot, mcData, defaultMove, authPassword) {
   }
 
   if (config.utils['anti-afk']?.enabled) {
-
     addInterval(() => {
       if (!bot || !botState.connected) return;
       try { bot.swingArm(); } catch (e) { }
@@ -749,7 +771,6 @@ function combatModule(bot, mcData) {
     if (now - lastAttackTime < 620) return;
 
     try {
-
       if (lockedTarget && now < lockedTargetExpiry && bot.entities[lockedTarget.id] && lockedTarget.position) {
         if (bot.entity.position.distanceTo(lockedTarget.position) < 4) {
           bot.attack(lockedTarget);
@@ -783,7 +804,6 @@ function combatModule(bot, mcData) {
           return foodData && foodData.foodPoints > 0;
         });
         if (food) {
-
           bot.equip(food, 'hand')
             .then(() => {
               if (bot && botState.connected) return bot.consume();
@@ -816,7 +836,6 @@ function bedModule(bot, mcData) {
             await bot.sleep(bedBlock);
             console.log('[Bed] Sleeping...');
           } catch (e) {
-
           } finally {
             isTryingToSleep = false;
           }
@@ -830,7 +849,6 @@ function bedModule(bot, mcData) {
 }
 
 function chatModule(bot) {
-
   const tpWhitelist = config.chat?.tpWhitelist || [];
 
   bot.on('chat', (username, message) => {
@@ -892,7 +910,6 @@ function sendDiscordWebhook(content, color = 0x0099ff) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-
       'Content-Length': Buffer.byteLength(payload, 'utf8')
     }
   };
@@ -920,6 +937,7 @@ process.on('uncaughtException', (err) => {
 
   clearAllIntervals();
   botState.connected = false;
+  isConnecting = false;
 
   if (isReconnecting) {
     console.log('[FATAL] isReconnecting was stuck - resetting');
@@ -927,7 +945,7 @@ process.on('uncaughtException', (err) => {
     if (reconnectTimeoutId) { clearTimeout(reconnectTimeoutId); reconnectTimeoutId = null; }
   }
 
-  setTimeout(() => scheduleReconnect(), isNetworkError ? 5000 : 10000);
+  setTimeout(() => scheduleReconnect('uncaught-exception'), isNetworkError ? 5000 : 10000);
 });
 
 process.on('unhandledRejection', (reason) => {
@@ -943,7 +961,7 @@ console.log('  Minecraft AFK Bot - Fixed Edition');
 console.log('='.repeat(50));
 console.log(`Server:         ${config.server.ip}:${config.server.port}`);
 console.log(`Bot Username:   ${process.env.BOT_USERNAME || config['bot-account'].username}`);
-console.log(`Auto-Reconnect: ${config.utils['auto-reconnect'] ? 'Enabled' : 'Disabled'}`);
+console.log(`Auto-Reconnect: Enabled`);
 console.log('='.repeat(50));
 
 createBot();
