@@ -3,7 +3,7 @@
   "bot-account": {
     "username": "YourBotUsername",
     "password": "",
-    "type": "online",
+    "type": "offline",
   },
   "server": {
     "ip": "developergaurav56.aternos.me:40916",
