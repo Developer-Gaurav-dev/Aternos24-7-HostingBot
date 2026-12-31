@@ -6,7 +6,7 @@
     "type": "offline"
   },
   "server": {
-    "ip": "developergaurav56.aternos.me:40916",
+    "ip": "developergaurav56.aternos.me",
     "port": 40916,
     "version": "",
     "try-creative": false
